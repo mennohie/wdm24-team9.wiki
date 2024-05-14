@@ -2,7 +2,7 @@ Two-phase locking (2PL) is a concurrency control method used in database systems
 1. **Locking Phase:** A transaction locks all the resources (data items) it needs to access before it starts executing any operation.
 2. **Unlocking Phase:** All locks are released after the transaction completes its execution, whether successful or not.
 
-## Example
+# Example
 
 Here’s an example involving a hotel booking system, using 2PL:
 
@@ -33,7 +33,7 @@ sequenceDiagram
     H-->>B: Hotel data lock released
 ```
 
-## Main Pros/Cons
+# Main Pros/Cons
 
 **Pros:**
 - **Consistency:** Ensures data consistency by preventing other transactions from accessing the locked resources until the transaction is complete, reducing the risk of data anomalies.
