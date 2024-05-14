@@ -1,5 +1,6 @@
 ```mermaid
 classDiagram
+    direction LR
     class OrderService {
         POST /orders/create/[user_id]
         DELETE /orders/remove/[order_id]
