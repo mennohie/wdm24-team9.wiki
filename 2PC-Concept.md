@@ -1,15 +1,13 @@
-# Two-Phase Commit
-
 ![1 iqYgeXnqvNzQVyi6UeYssQ@2x](https://github.com/mennohie/wdm-project-group-9/assets/83027725/059e7c12-b613-42ca-b335-3dc1fd4c2b1a)
 
-## Phase 1: Prepare Phase
+# Phase 1: Prepare Phase
 1. **Initiation**: \
 The transaction coordinator (which could be a database or a designated system component) sends a `prepare` request to all participating nodes (i.e., all systems involved in the transaction) asking if they can commit the transaction.
 2. **Voting**: \
 Each node executes the transaction up to the point where it will be ready to commit and locks the transaction resources. \
 The node then responds to the coordinator with a vote: either "yes" (if the node is ready to commit the transaction without any issues) or "no" (if the node cannot commit due to some error like constraint violation, resource unavailability, etc.).
    
-## Phase 2: Commit/Rollback Phase
+# Phase 2: Commit/Rollback Phase
 1. **Decision**: 
    - If all nodes respond with "yes", the coordinator sends a `commit` command to all nodes. \
 Each node then commits the transaction locally and releases any locked resources.
@@ -19,12 +17,12 @@ Each node aborts the transaction, undoes any changes, and releases the locked re
    - Each node completes the commit or rollback, then sends an acknowledgment to the coordinator.
    - Once all acknowledgments are received, the coordinator completes the transaction process.
 
-## Example
+# Example
 
 Assume you have two databases, **DB1** and **DB2**. \
 You want to transfer $100 from Account A in DB1 to Account B in DB2.
 
-### Phase 1: Prepare Phase
+## Phase 1: Prepare Phase
 ```mermaid
 sequenceDiagram
     participant TC as Transaction Coordinator
@@ -50,7 +48,7 @@ It locks the account from other transactions and sends a "yes" vote to **TC**.
 It sets aside space for this addition but does not finalize it. \
 It sends a "yes" vote to **TC** after locking the relevant resources.
 
-### Phase 2: Commit/Rollback Phase
+## Phase 2: Commit/Rollback Phase
 ```mermaid
 sequenceDiagram
     participant TC as Transaction Coordinator
@@ -76,13 +74,13 @@ sequenceDiagram
    - **TC** receives acknowledgments from both **DB1** and **DB2**. \
 It logs the successful completion of the transaction and informs any interested parties or systems that the transaction has been successfully committed.
 
-### What if Something Goes Wrong?
+## What if Something Goes Wrong?
 - **If Either Votes No**: If, for instance, **DB1** found that Account A did not have enough funds and voted "no", **TC** would send a `rollback` command to both **DB1** and **DB2**. \
 Both databases would undo any provisional changes and release any locks.
 - **System Failure**: If **TC** crashes between the phases, both databases would remain in a locked and pending state. \
 Recovery mechanisms must be in place to check the last known state from **TC**'s logs and either continue to commit or rollback based on the last consistent state known.
 
-## Pros and Cons
+# Pros and Cons
 **Pros**:
 - **Atomicity Across Nodes**: Guarantees that all changes in a distributed transaction either commit or roll back together, maintaining data integrity.
 - **Consistency**: Ensures that all nodes or databases in the transaction remain consistent with each other.
