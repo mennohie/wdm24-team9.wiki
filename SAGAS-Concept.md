@@ -1,7 +1,7 @@
 * Sagas are a method of handling transactions that span multiple services, where each transaction is broken down into multiple smaller transactions.
 * Each sub-transaction can be independently executed, and if any of them fail, sagas ensure that the system is returned to a consistent state through compensating transactions, effectively allowing an overall transaction to be either fully completed or fully rolled back.
 
-## Example
+# Example
 
 Here’s a simple saga involving a flight booking system:
 
@@ -25,7 +25,7 @@ sequenceDiagram
     B-->>C: Booking failed, transaction rolled back
 ```
 
-## Pros/Cons
+# Pros/Cons
 
 **Pros:**
 - **Fault Tolerance:** Sagas help maintain consistency across a distributed system without the need for locking resources, thus improving resilience and fault tolerance.
