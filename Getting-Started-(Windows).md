@@ -11,6 +11,7 @@ cd wdm-project-group-9
 ```
 
 ### 3. Build and Run with Docker Compose.
+Assuming you have Docker installed.
 ```bash
 docker-compose up --build
 ```
