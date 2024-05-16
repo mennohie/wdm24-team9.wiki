@@ -17,7 +17,7 @@ docker-compose up --build
 ```
 You should now also be able to see the project inside Docker Desktop.
 
-# Test
+# Automated Testing
 
 ### 1. Install all dependencies.
 ```bash
@@ -29,3 +29,14 @@ pip install -r requirements.txt
 cd test
 python -m unittest test_microservices.py
 ```
+
+# Manual Testing
+In the project itself, under the test directory, you can find the file `postman.json`. \
+Import this file as a collection inside Postman. \
+Example workflow:
+1. Create a new user by sending the `Create User` request.
+2. Copy the returned `user_id`.
+3. Find the user by sending the `Find User` request with the `user_id` from the previous step.
+4. The response should tell you how much credit you have.
+5. Add more credit by sending the `Add Funds` request.
+5. The response should tell you how much credit you have.
