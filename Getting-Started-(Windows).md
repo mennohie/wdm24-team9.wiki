@@ -17,6 +17,11 @@ docker-compose up --build
 ```
 You should now also be able to see the project inside Docker Desktop.
 
+# RabbitMQ
+
+* After launching the project with Docker Compose, you can open the RabbitMQ management UI through `http://localhost:15672/`
+* You will be asked for credentials, which by default are: Username: `guest`, Password: `guest`
+
 # Automated Testing
 
 ### 1. Install all dependencies.
