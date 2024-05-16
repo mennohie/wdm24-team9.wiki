@@ -35,3 +35,11 @@ sequenceDiagram
     end
 ```
 
+# Add Item
+
+* Although `add_item` does not form a 2PL/SAGA transaction, because we are making a request to another service, this means this function is synchronous.
+* Thus, we use RabbitMQ to make it asynchronous.
+
+```mermaid
+
+```
