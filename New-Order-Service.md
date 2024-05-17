@@ -62,26 +62,27 @@ sequenceDiagram
     Stock Service->>Stock Service: get_item_from_db(item_id)
     Stock Service->>Stock Service: db.get(item_id)
     alt Redis error
-        Stock Service->>RabbitMQConsumer: 400 DB_ERROR_STR
-        RabbitMQConsumer->>Order Service: Error processing request
-        Order Service->>User: 400 DB_ERROR_STR
+        Stock Service->>RabbitMQ: Publish message {error: "DB_ERROR_STR"}
     else
         Stock Service->>Stock Service: msgpack.decode(entry)
         alt Entry is None
-            Stock Service->>RabbitMQConsumer: 400 Item not found
-            RabbitMQConsumer->>Order Service: Error processing request
-            Order Service->>User: 400 Item not found
+            Stock Service->>RabbitMQ: Publish message {error: "Item not found"}
         else
-            Stock Service->>RabbitMQConsumer: 200 {stock, price}
-            RabbitMQConsumer->>RabbitMQ: Publish message {order_id, item_id, quantity, price}
+            Stock Service->>RabbitMQ: Publish response {order_id, item_id, quantity, stock, price}
         end
     end
-    RabbitMQ->>Order Service: Receive updated data {order_id, item_id, quantity, price}
-    Order Service->>Order Service: Append item and update total cost
-    Order Service->>Order Service: db.set(order_id, msgpack.encode(order_entry))
-    alt Redis error
-        Order Service->>User: 400 DB_ERROR_STR
+    RabbitMQ->>RabbitMQConsumer: Receive Stock Service response
+    alt Error in response
+        RabbitMQConsumer->>Order Service: Handle error scenario
+        Order Service->>User: 400 Error from Stock Service
     else
-        Order Service->>User: 200 Item added and price updated
+        RabbitMQConsumer->>Order Service: Update order processing {order_id, item_id, quantity, price}
+        Order Service->>Order Service: Append item and update total cost
+        Order Service->>Order Service: db.set(order_id, msgpack.encode(order_entry))
+        alt Redis error
+            Order Service->>User: 400 DB_ERROR_STR
+        else
+            Order Service->>User: 200 Item added and price updated
+        end
     end
 ```
