@@ -48,6 +48,6 @@ Example workflow:
 
 # Redis
 
-## Deleting a database inside Docker Desktop
+### Deleting a database inside Docker Desktop
 
 ![image](https://github.com/mennohie/wdm-project-group-9/assets/83027725/186206f0-09ed-4f0d-a227-38330102764f)
