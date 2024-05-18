@@ -1,12 +1,12 @@
 # Prelude
 
-* What changes did we make to the provided template services?
-* We only modified `Order Service`.
-* Inside `Order Service` we modified the 2 functions: `addItem` and `checkout`.
-* Both of these functions are the only functions inside `Order Service`, and the only functions of all services, that are synchronous.
-* This is because these function make http queries to other services.
-* To prevent `Order Service` from blocking other http queries being made to it, we made these 2 function more asynchronous.
-* How? Using RabbitMQ.
+- Changes made to the provided template services:
+  - Only `Order Service` was modified.
+  - Modified two functions: `addItem` and `checkout` in `Order Service`.
+  - These two functions were the only synchronous functions in `Order Service` and across all services.
+  - They were synchronous because they made HTTP queries to other services.
+  - To prevent `Order Service` from blocking other HTTP queries, these two functions were made more asynchronous.
+  - Achieved this using RabbitMQ.
 
 # AddItem
 
@@ -43,14 +43,44 @@ def add_item(order_id: str, item_id: str, quantity: int):
                     status=200)
 ```
 
+As a sequence diagram:
+We ignore errors in the diagram to keep it more simple and more easily compared to the other diagrams.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant OrderService
+    participant Database as DB
+    participant StockService
+
+    Client->>OrderService: POST /addItem/<order_id>/<item_id>/<quantity>
+    OrderService->>Database: get_order_from_db(order_id)
+    Database-->>OrderService: OrderValue
+
+    OrderService->>StockService: GET /stock/find/{item_id}
+    StockService-->>OrderService: item_reply (status 200)
+
+    OrderService->>OrderService: Parse item_reply.json()
+    OrderService->>OrderService: Update order_entry.items
+    OrderService->>OrderService: Update order_entry.total_cost
+
+    OrderService->>Database: db.set(order_id, msgpack.encode(order_entry))
+    Database-->>OrderService: success
+
+    OrderService->>Client: Response (status 200)
+```
+
 ## NEW
 
-* In our adaption, this was broken down into 3 functions: `add_item_request`, `handle_add_item`, and `add_item_process`.
-* `add_item_request` and `add_item_process` are inside OrderService.
-* `handle_add_item` is inside RabbitMQConsumer.
-* The logic is as follows, since `add_Item` previously contained a http query to Stock Service, this call is now made inside `handle_add_item` in RabbitMQConsumer.
-* `add_item_request` publishes a message to RabbitMQ, which is read by RabbitMQConsumer, which calls the `handle_add_item` function to make the http query previously inside `addItem`. The result is then returned to `Order Service` by calling `add_item_process`.
-
+- The `add_item` logic is divided into three functions: `add_item_request`, `handle_add_item`, and `add_item_process`.
+- `add_item_request` and `add_item_process` are part of `OrderService`.
+- `handle_add_item` is part of `RabbitMQConsumer`.
+- The HTTP query to `Stock Service` is now performed inside `handle_add_item` in `RabbitMQConsumer`.
+- Steps:
+  1. `add_item_request` publishes a message to RabbitMQ.
+  2. RabbitMQConsumer reads the message and calls `handle_add_item`.
+  3. `handle_add_item` performs the HTTP query to `Stock Service`.
+  4. The result is sent back to `OrderService` by calling `add_item_process`.
 
 ```py
 @app.post('/addItem/<order_id>/<item_id>/<quantity>')
@@ -106,6 +136,168 @@ def add_item_process(order_id: str, item_id: str, quantity: int, price: int):
         return jsonify({"error": "Failed to add item", "details": str(e)}), 500
 ```
 
+```mermaid
+sequenceDiagram
+    participant Client
+    participant OrderService
+    participant RabbitMQ as RabbitMQ
+    participant RabbitMQConsumer as RabbitMQ Consumer
+    participant StockService
+    participant OrderService2 as OrderService (add_item_process)
+    participant Database as DB
+
+    Client->>OrderService: POST /addItem/<order_id>/<item_id>/<quantity>
+    OrderService->>RabbitMQ: Publish message {"function": "handle_add_item", "args": [...]}
+    OrderService->>Client: Response ({"success": "Item addition request sent"}, 200)
+
+    RabbitMQ-->>RabbitMQConsumer: Message received
+    RabbitMQConsumer->>StockService: GET /stock/find/{item_id}
+    StockService-->>RabbitMQConsumer: item_details (status 200)
+
+    RabbitMQConsumer->>OrderService2: POST /addItemProcess/<order_id>/<item_id>/<quantity>/<price>
+    OrderService2->>Database: get_order_from_db(order_id)
+    Database-->>OrderService2: OrderValue
+
+    OrderService2->>OrderService2: Update order_entry.items
+    OrderService2->>OrderService2: Update order_entry.total_cost
+    OrderService2->>Database: db.set(order_id, msgpack.encode(order_entry))
+    Database-->>OrderService2: success
+
+    OrderService2->>RabbitMQConsumer: Response (status 200)
+    RabbitMQConsumer->>System: Log "Item added successfully to order"
+```
+
 # Checkout
 
+## OLD
 
+This is how the original function inside `order/app.py` looked like:
+
+```py
+@app.post('/checkout/<order_id>')
+def checkout(order_id: str):
+    app.logger.debug(f"Checking out {order_id}")
+    order_entry: OrderValue = get_order_from_db(order_id)
+    # get the quantity per item
+    items_quantities: dict[str, int] = defaultdict(int)
+    for item_id, quantity in order_entry.items:
+        items_quantities[item_id] += quantity
+    # The removed items will contain the items that we already have successfully subtracted stock from
+    # for rollback purposes.
+    removed_items: list[tuple[str, int]] = []
+    for item_id, quantity in items_quantities.items():
+        stock_reply = send_post_request(f"{GATEWAY_URL}/stock/subtract/{item_id}/{quantity}")
+        if stock_reply.status_code != 200:
+            # If one item does not have enough stock we need to rollback
+            rollback_stock(removed_items)
+            abort(400, f'Out of stock on item_id: {item_id}')
+        removed_items.append((item_id, quantity))
+    user_reply = send_post_request(f"{GATEWAY_URL}/payment/pay/{order_entry.user_id}/{order_entry.total_cost}")
+    if user_reply.status_code != 200:
+        # If the user does not have enough credit we need to rollback all the item stock subtractions
+        rollback_stock(removed_items)
+        abort(400, "User out of credit")
+    order_entry.paid = True
+    try:
+        db.set(order_id, msgpack.encode(order_entry))
+    except redis.exceptions.RedisError:
+        return abort(400, DB_ERROR_STR)
+    app.logger.debug("Checkout successful")
+    return Response("Checkout successful", status=200)
+```
+
+## NEW
+
+- `checkout` logic is divided into two functions in `OrderService`: `checkout_request` and `checkout_process`.
+- `checkout_request` initiates the checkout transaction by sending a message to RabbitMQ.
+- `RabbitMQConsumer` handles the entire SAGA in the `handle_checkout` function.
+- If the checkout is successful, `handle_checkout` calls `checkout_process` to mark the order as paid in `OrderService`.
+
+```py
+@app.post('/checkout/<order_id>')
+def checkout_request(order_id: str):
+    try:
+        # Get Order
+        order_entry: OrderValue = get_order_from_db(order_id)
+
+        # Create Message
+        message = json.dumps({
+            "function": "handle_checkout",
+            "args": (order_id, order_entry.user_id, order_entry.items, order_entry.total_cost)
+        })
+
+        # Publish Message
+        channel.basic_publish(exchange='', routing_key='main', body=message)
+
+        return jsonify({"success": "Checkout request sent"}), 202
+    except Exception as e:
+        return jsonify({"error": "Failed to initiate checkout", "details": str(e)}), 500
+```
+
+```py
+def handle_checkout(order_id: str, user_id: str, items: list, total_cost: float):
+    print(f"Handling checkout for {order_id}")
+
+    # Calculate the quantity per item
+    items_quantities = defaultdict(int)
+    for item_id, quantity in items:
+        items_quantities[item_id] += quantity
+
+    removed_items = []
+
+    try:
+        # Subtract stock for each item
+        for item_id, quantity in items_quantities.items():
+            stock_reply = requests.post(f"{GATEWAY_URL}/stock/subtract/{item_id}/{quantity}")
+            if stock_reply.status_code != 200:
+                rollback_stock(removed_items)
+                print(f"Out of stock on item_id: {item_id}")
+                return
+
+            removed_items.append((item_id, quantity))
+
+        # Process payment
+        payment_reply = requests.post(f"{GATEWAY_URL}/payment/pay/{user_id}/{total_cost}")
+        if payment_reply.status_code != 200:
+            rollback_stock(removed_items)
+            print("User out of credit")
+            return
+
+        # Update order status to paid
+        order_update_reply = requests.post(f"{GATEWAY_URL}/orders/checkoutProcess/{order_id}")
+        if order_update_reply.status_code != 200:
+            rollback_stock(removed_items)
+            print("Failed to update order status")
+            return
+
+        print("Checkout handled successfully")
+    
+    except Exception as e:
+        rollback_stock(removed_items)
+        print(f"Failed to handle checkout: {str(e)}")
+
+def rollback_stock(removed_items: list):
+    for item_id, quantity in removed_items:
+        requests.post(f"{GATEWAY_URL}/stock/add/{item_id}/{quantity}")
+```
+
+```py
+@app.post('/checkoutProcess/<order_id>')
+def checkout_process(order_id: str):
+    app.logger.debug(f"Saving order {order_id}")
+    
+    # Get Order
+    order_entry: OrderValue = get_order_from_db(order_id)
+    
+    # Update Order
+    order_entry.paid = True
+    
+    # Save Order
+    try:
+        db.set(order_id, msgpack.encode(order_entry))
+    except redis.exceptions.RedisError:
+        return abort(500, DB_ERROR_STR)
+    
+    app.logger.debug("Checkout successful")
+    return Response("Checkout successful", status=200)
+```
