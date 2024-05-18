@@ -12,6 +12,30 @@
 
 ## OLD
 
+```mermaid
+sequenceDiagram
+    participant Client
+    participant OrderService
+    participant Database as DB
+    participant StockService
+
+    Client->>OrderService: POST /addItem/<order_id>/<item_id>/<quantity>
+    OrderService->>Database: get_order_from_db(order_id)
+    Database-->>OrderService: OrderValue
+
+    OrderService->>StockService: GET /stock/find/{item_id}
+    StockService-->>OrderService: item_reply (status 200)
+
+    OrderService->>OrderService: Parse item_reply.json()
+    OrderService->>OrderService: Update order_entry.items
+    OrderService->>OrderService: Update order_entry.total_cost
+
+    OrderService->>Database: db.set(order_id, msgpack.encode(order_entry))
+    Database-->>OrderService: success
+
+    OrderService->>Client: Response (status 200)
+```
+
 This is how the original function inside `order/app.py` looked like:
 
 ```py
@@ -43,34 +67,41 @@ def add_item(order_id: str, item_id: str, quantity: int):
                     status=200)
 ```
 
-As a sequence diagram:
-We ignore errors in the diagram to keep it more simple and more easily compared to the other diagrams.
+
+
+
+## NEW
 
 ```mermaid
 sequenceDiagram
     participant Client
     participant OrderService
-    participant Database as DB
+    participant RabbitMQ as RabbitMQ
+    participant RabbitMQConsumer as RabbitMQ Consumer
     participant StockService
+    participant OrderService2 as OrderService (add_item_process)
+    participant Database as DB
 
     Client->>OrderService: POST /addItem/<order_id>/<item_id>/<quantity>
-    OrderService->>Database: get_order_from_db(order_id)
-    Database-->>OrderService: OrderValue
+    OrderService->>RabbitMQ: Publish message {"function": "handle_add_item", "args": [...]}
+    OrderService->>Client: Response ({"success": "Item addition request sent"}, 200)
 
-    OrderService->>StockService: GET /stock/find/{item_id}
-    StockService-->>OrderService: item_reply (status 200)
+    RabbitMQ-->>RabbitMQConsumer: Message received
+    RabbitMQConsumer->>StockService: GET /stock/find/{item_id}
+    StockService-->>RabbitMQConsumer: item_details (status 200)
 
-    OrderService->>OrderService: Parse item_reply.json()
-    OrderService->>OrderService: Update order_entry.items
-    OrderService->>OrderService: Update order_entry.total_cost
+    RabbitMQConsumer->>OrderService2: POST /addItemProcess/<order_id>/<item_id>/<quantity>/<price>
+    OrderService2->>Database: get_order_from_db(order_id)
+    Database-->>OrderService2: OrderValue
 
-    OrderService->>Database: db.set(order_id, msgpack.encode(order_entry))
-    Database-->>OrderService: success
+    OrderService2->>OrderService2: Update order_entry.items
+    OrderService2->>OrderService2: Update order_entry.total_cost
+    OrderService2->>Database: db.set(order_id, msgpack.encode(order_entry))
+    Database-->>OrderService2: success
 
-    OrderService->>Client: Response (status 200)
+    OrderService2->>RabbitMQConsumer: Response (status 200)
+    RabbitMQConsumer->>System: Log "Item added successfully to order"
 ```
-
-## NEW
 
 - The `add_item` logic is divided into three functions: `add_item_request`, `handle_add_item`, and `add_item_process`.
 - `add_item_request` and `add_item_process` are part of `OrderService`.
@@ -136,40 +167,50 @@ def add_item_process(order_id: str, item_id: str, quantity: int, price: int):
         return jsonify({"error": "Failed to add item", "details": str(e)}), 500
 ```
 
-```mermaid
-sequenceDiagram
-    participant Client
-    participant OrderService
-    participant RabbitMQ as RabbitMQ
-    participant RabbitMQConsumer as RabbitMQ Consumer
-    participant StockService
-    participant OrderService2 as OrderService (add_item_process)
-    participant Database as DB
 
-    Client->>OrderService: POST /addItem/<order_id>/<item_id>/<quantity>
-    OrderService->>RabbitMQ: Publish message {"function": "handle_add_item", "args": [...]}
-    OrderService->>Client: Response ({"success": "Item addition request sent"}, 200)
-
-    RabbitMQ-->>RabbitMQConsumer: Message received
-    RabbitMQConsumer->>StockService: GET /stock/find/{item_id}
-    StockService-->>RabbitMQConsumer: item_details (status 200)
-
-    RabbitMQConsumer->>OrderService2: POST /addItemProcess/<order_id>/<item_id>/<quantity>/<price>
-    OrderService2->>Database: get_order_from_db(order_id)
-    Database-->>OrderService2: OrderValue
-
-    OrderService2->>OrderService2: Update order_entry.items
-    OrderService2->>OrderService2: Update order_entry.total_cost
-    OrderService2->>Database: db.set(order_id, msgpack.encode(order_entry))
-    Database-->>OrderService2: success
-
-    OrderService2->>RabbitMQConsumer: Response (status 200)
-    RabbitMQConsumer->>System: Log "Item added successfully to order"
-```
 
 # Checkout
 
 ## OLD
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant OrderService
+    participant Database as DB
+    participant StockService
+    participant PaymentService
+
+    Client->>OrderService: POST /checkout/<order_id>
+    OrderService->>Database: get_order_from_db(order_id)
+    Database-->>OrderService: OrderValue
+
+    OrderService->>OrderService: Calculate items_quantities
+    loop Subtract stock for each item
+        OrderService->>StockService: POST /stock/subtract/{item_id}/{quantity}
+        alt stock available
+            StockService-->>OrderService: stock_reply (status 200)
+            OrderService->>OrderService: Add to removed_items
+        else out of stock
+            StockService-->>OrderService: stock_reply (error)
+            OrderService->>StockService: rollback_stock(removed_items)
+            OrderService->>Client: abort(400, "Out of stock on item_id: {item_id}")
+        end
+    end
+
+    OrderService->>PaymentService: POST /payment/pay/{user_id}/{total_cost}
+    alt credit available
+        PaymentService-->>OrderService: user_reply (status 200)
+        OrderService->>OrderService: order_entry.paid = True
+        OrderService->>Database: db.set(order_id, msgpack.encode(order_entry))
+        Database-->>OrderService: success
+        OrderService->>Client: Response ("Checkout successful", status 200)
+    else out of credit
+        PaymentService-->>OrderService: user_reply (error)
+        OrderService->>StockService: rollback_stock(removed_items)
+        OrderService->>Client: abort(400, "User out of credit")
+    end
+```
 
 This is how the original function inside `order/app.py` looked like:
 
@@ -207,6 +248,60 @@ def checkout(order_id: str):
 ```
 
 ## NEW
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant OrderService as OrderService (checkout_request)
+    participant RabbitMQ as RabbitMQ
+    participant RabbitMQConsumer as RabbitMQ Consumer
+    participant StockService
+    participant PaymentService
+    participant OrderService2 as OrderService (checkout_process)
+    participant Database as DB
+
+    Client->>OrderService: POST /checkout/<order_id>
+    OrderService->>Database: get_order_from_db(order_id)
+    Database-->>OrderService: OrderValue
+
+    OrderService->>RabbitMQ: Publish message {"function": "handle_checkout", "args": [...]}
+    OrderService->>Client: Response ({"success": "Checkout request sent"}, 202)
+
+    RabbitMQ-->>RabbitMQConsumer: Message received
+    RabbitMQConsumer->>RabbitMQConsumer: Calculate items_quantities
+
+    loop Subtract stock for each item
+        RabbitMQConsumer->>StockService: POST /stock/subtract/{item_id}/{quantity}
+        alt stock available
+            StockService-->>RabbitMQConsumer: stock_reply (status 200)
+            RabbitMQConsumer->>RabbitMQConsumer: Add to removed_items
+        else out of stock
+            StockService-->>RabbitMQConsumer: stock_reply (error)
+            RabbitMQConsumer->>StockService: rollback_stock(removed_items)
+            RabbitMQConsumer->>System: Log "Out of stock on item_id: {item_id}"
+        end
+    end
+
+    RabbitMQConsumer->>PaymentService: POST /payment/pay/{user_id}/{total_cost}
+    alt credit available
+        PaymentService-->>RabbitMQConsumer: payment_reply (status 200)
+
+        RabbitMQConsumer->>OrderService2: POST /checkoutProcess/<order_id>
+        OrderService2->>Database: get_order_from_db(order_id)
+        Database-->>OrderService2: OrderValue
+
+        OrderService2->>OrderService2: Update order_entry.paid = True
+        OrderService2->>Database: db.set(order_id, msgpack.encode(order_entry))
+        Database-->>OrderService2: success
+
+        OrderService2->>RabbitMQConsumer: Response (status 200)
+        RabbitMQConsumer->>System: Log "Checkout handled successfully"
+    else out of credit
+        PaymentService-->>RabbitMQConsumer: payment_reply (error)
+        RabbitMQConsumer->>StockService: rollback_stock(removed_items)
+        RabbitMQConsumer->>System: Log "User out of credit"
+    end
+```
 
 - `checkout` logic is divided into two functions in `OrderService`: `checkout_request` and `checkout_process`.
 - `checkout_request` initiates the checkout transaction by sending a message to RabbitMQ.
