@@ -29,10 +29,27 @@ You should now also be able to see the project inside Docker Desktop.
 pip install -r requirements.txt
 ```
 
-### 2. Execute all unit tests.
+### 2. Unit Tests.
 ```bash
 cd test
+```
+
+Run all unit tests:
+```bash
 python -m unittest test_microservices.py
+```
+
+Or run them individually:
+```bash
+python -m unittest test_microservices.TestMicroservices.test_stock
+```
+
+```bash
+python -m unittest test_microservices.TestMicroservices.test_payment
+```
+
+```bash
+python -m unittest test_microservices.TestMicroservices.test_order
 ```
 
 # Manual Testing
