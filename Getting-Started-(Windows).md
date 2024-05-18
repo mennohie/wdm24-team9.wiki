@@ -45,3 +45,9 @@ Example workflow:
 4. The response should tell you how much credit you have.
 5. Add more credit by sending the `Add Funds` request.
 5. The response should tell you how much credit you have.
+
+# Redis
+
+## Deleting a database inside Docker Desktop
+
+![image](https://github.com/mennohie/wdm-project-group-9/assets/83027725/186206f0-09ed-4f0d-a227-38330102764f)
