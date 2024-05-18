@@ -1,3 +1,5 @@
+![0 OZEToHT0UrRMytrJ](https://github.com/mennohie/wdm-project-group-9/assets/83027725/51d12e7d-14f6-469d-9459-5f7825fc495b)
+
 * Sagas are a method of handling transactions that span multiple services, where each transaction is broken down into multiple smaller transactions.
 * Each sub-transaction can be independently executed, and if any of them fail, sagas ensure that the system is returned to a consistent state through compensating transactions, effectively allowing an overall transaction to be either fully completed or fully rolled back.
 
