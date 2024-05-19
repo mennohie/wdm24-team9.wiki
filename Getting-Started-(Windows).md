@@ -85,7 +85,20 @@ python run_consistency_test.py
 ```
 
 To run the stress-test:
-...
+
+```bash
+cd stress-test      
+```
+
+```bash
+python init_orders.py 
+```
+
+```bash
+locust -f locustfile.py --host="localhost" 
+```
+
+Go to `http://localhost:8089/` to use the Locust.io UI.
 
 
 # Postman Testing
