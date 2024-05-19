@@ -1,3 +1,5 @@
+**NOTE: documentation for `checkout_request` and `handle_checkout` are outdated.**
+
 # Prelude
 
 - Changes made to the provided template services:
