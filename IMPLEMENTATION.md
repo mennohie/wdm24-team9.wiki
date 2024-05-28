@@ -1,4 +1,5 @@
 **NOTE: documentation for `checkout_request` and `handle_checkout` are outdated.**
+In the new system `check_out` request does not send the order item, but instead `handle_checkout` will http request them from Order Service, cause else it might be that you are handling an outdated order. Example: Have Order Service add an item to an order, but then before getting confirmation that this succeeded, initiate already checkout, which would contain outdated order items.
 
 # Prelude
 
