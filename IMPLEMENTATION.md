@@ -318,27 +318,32 @@ sequenceDiagram
 ```py
 @app.post('/checkout/<order_id>')
 def checkout_request(order_id: str):
+    app.logger.debug(f"Initiating checkout for order {order_id}")
+    correlation_id = str(uuid.uuid4())
     try:
-        # Get Order
-        order_entry: OrderValue = get_order_from_db(order_id)
-
-        # Create Message
         message = json.dumps({
             "function": "handle_checkout",
-            "args": (order_id, order_entry.user_id, order_entry.items, order_entry.total_cost)
+            "args": (order_id,)
         })
 
         # Publish Message
-        channel.basic_publish(exchange='', routing_key='main', body=message)
+        queue = publisher.get_queue_for_order(publisher.get_user_id(order_id))
+        publisher.publish(message, queue, correlation_id, "status")
 
-        return jsonify({"success": "Checkout request sent"}), 202
+        # Store request status
+        value = msgpack.encode(RequestStatus(status='Pending'))
+        db.set(correlation_id, value)
+
+        return jsonify({"success": "Checkout request sent", "correlation_id": correlation_id}), 202
     except Exception as e:
         return jsonify({"error": "Failed to initiate checkout", "details": str(e)}), 500
 ```
 
 ```py
-def handle_checkout(order_id: str, user_id: str, items: list, total_cost: float):
-    print(f"Handling checkout for {order_id}")
+def handle_checkout(order_id: str):
+    _, order_entry = get_request(f"{GATEWAY_URL}/orders/find/{order_id}")
+    user_id, items, total_cost = order_entry["user_id"], order_entry["items"], order_entry["total_cost"]
+    print(f"Handling checkout for {order_id}, {items}, User:{user_id}")
 
     # Calculate the quantity per item
     items_quantities = defaultdict(int)
@@ -346,41 +351,65 @@ def handle_checkout(order_id: str, user_id: str, items: list, total_cost: float)
         items_quantities[item_id] += quantity
 
     removed_items = []
-
+    paid = False
     try:
+        # Try to pay
+        payment_reply = post_request(f"{GATEWAY_URL}/payment/pay/{user_id}/{total_cost}")
+        if payment_reply.status_code != 200:
+            print(f"User out of credit: {user_id}")
+            return True
+        else:
+            paid = True
+
         # Subtract stock for each item
         for item_id, quantity in items_quantities.items():
-            stock_reply = requests.post(f"{GATEWAY_URL}/stock/subtract/{item_id}/{quantity}")
+            stock_reply = post_request(f"{GATEWAY_URL}/stock/subtract/{item_id}/{quantity}")
             if stock_reply.status_code != 200:
-                rollback_stock(removed_items)
+                if paid:
+                    rollback_payment(user_id, total_cost)
+                rollback_stock(removed_items, order_id)
                 print(f"Out of stock on item_id: {item_id}")
-                return
+                return True
 
             removed_items.append((item_id, quantity))
 
-        # Process payment
-        payment_reply = requests.post(f"{GATEWAY_URL}/payment/pay/{user_id}/{total_cost}")
-        if payment_reply.status_code != 200:
-            rollback_stock(removed_items)
-            print("User out of credit")
-            return
-
         # Update order status to paid
-        order_update_reply = requests.post(f"{GATEWAY_URL}/orders/checkoutProcess/{order_id}")
+        order_update_reply = post_request(f"{GATEWAY_URL}/orders/checkoutProcess/{order_id}")
         if order_update_reply.status_code != 200:
-            rollback_stock(removed_items)
-            print("Failed to update order status")
-            return
+            if paid:
+                rollback_payment(user_id, total_cost)
+            rollback_stock(removed_items, order_id)
+            print(f"Failed to update order status: {order_id}")
+            return False
 
-        print("Checkout handled successfully")
-    
+        print(f"Checkout handled successfully: {order_id}, calculated queue: {get_queue_for_order(user_id)}")
+        return True
+
     except Exception as e:
-        rollback_stock(removed_items)
+        if paid:
+            rollback_payment(user_id, total_cost)
+        rollback_stock(removed_items, order_id)
         print(f"Failed to handle checkout: {str(e)}")
+        return False
 
-def rollback_stock(removed_items: list):
+
+def rollback_payment(user_id: str, amount: int):
+    print(f"Rolling back payment for user: {user_id}. Amount: {amount}")
+    response = post_request(f"{GATEWAY_URL}/payment/add_funds/{user_id}/{amount}")
+
+
+def rollback_stock(removed_items: list, order_id: str):
+    print(f"Rolling back stock for order: {order_id}")
     for item_id, quantity in removed_items:
-        requests.post(f"{GATEWAY_URL}/stock/add/{item_id}/{quantity}")
+        print(f"Rollback {item_id} {quantity} times")
+        _, current_stock = get_request(f"{GATEWAY_URL}/stock/find/{item_id}")
+        current_stock = current_stock["stock"]
+        print(f"Stock of {item_id} before rollback: {current_stock}")
+        response = post_request(f"{GATEWAY_URL}/stock/add/{item_id}/{quantity}")
+        print(f"Rollback response: {response.status_code}")
+        _, current_stock = get_request(f"{GATEWAY_URL}/stock/find/{item_id}")
+        current_stock = current_stock["stock"]
+        print(f"Stock of {item_id} after rollback: {current_stock}")
 ```
 
 ```py
@@ -400,6 +429,6 @@ def checkout_process(order_id: str):
     except redis.exceptions.RedisError:
         return abort(500, DB_ERROR_STR)
     
-    app.logger.debug("Checkout successful")
+    app.logger.debug("Checkout successful for order {order_id}")
     return Response("Checkout successful", status=200)
 ```
