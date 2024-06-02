@@ -289,6 +289,7 @@ sequenceDiagram
         RabbitMQConsumer->>Client: Failed to handle checkout
     end
 ```
+(for readability, some details are left out)
 
 - `checkout` logic is divided into two functions in `OrderService`: `checkout_request` and `checkout_process`.
 - `checkout_request` initiates the checkout transaction by sending a message to RabbitMQ.
