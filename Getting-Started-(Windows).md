@@ -3,7 +3,9 @@
 1. Clone Project
 2. Open Project
 3. Install Dependencies
-4. Build & Run Project (Docker Compose)
+4. Copy .env.example as .env and pick the amount of shards
+5. Run `python generate_compose.py`
+6. Build & Run Project (Docker Compose)
 
 ```bash
 git clone git@github.com:mennohie/wdm-project-group-9.git
@@ -18,7 +20,18 @@ pip install -r requirements.txt
 ```
 
 ```bash
-docker-compose up --build
+cp .env.example .env
+
+# Change amount of shards
+vi .env
+```
+
+```bash
+python generate_compose.py
+```
+
+```bash
+docker-compose -f docker-compose.yml -f consumer-compose.yml up --build
 ```
 
 
