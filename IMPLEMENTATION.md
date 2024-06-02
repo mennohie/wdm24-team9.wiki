@@ -259,54 +259,37 @@ def checkout(order_id: str):
 ```mermaid
 sequenceDiagram
     participant Client
-    participant OrderService as OrderService (checkout_request)
-    participant RabbitMQ as RabbitMQ
+    participant OrderService as Order Service
+    participant RabbitMQ
     participant RabbitMQConsumer as RabbitMQ Consumer
-    participant StockService
-    participant PaymentService
-    participant OrderService2 as OrderService (checkout_process)
+    participant PaymentService as Payment Service
+    participant StockService as Stock Service
     participant Database as DB
 
     Client->>OrderService: POST /checkout/<order_id>
-    OrderService->>Database: get_order_from_db(order_id)
-    Database-->>OrderService: OrderValue
-
-    OrderService->>RabbitMQ: Publish message {"function": "handle_checkout", "args": [...]}
-    OrderService->>Client: Response ({"success": "Checkout request sent"}, 202)
-
-    RabbitMQ-->>RabbitMQConsumer: Message received
-    RabbitMQConsumer->>RabbitMQConsumer: Calculate items_quantities
-
-    loop Subtract stock for each item
-        RabbitMQConsumer->>StockService: POST /stock/subtract/{item_id}/{quantity}
-        alt stock available
-            StockService-->>RabbitMQConsumer: stock_reply (status 200)
-            RabbitMQConsumer->>RabbitMQConsumer: Add to removed_items
-        else out of stock
-            StockService-->>RabbitMQConsumer: stock_reply (error)
-            RabbitMQConsumer->>StockService: rollback_stock(removed_items)
-            RabbitMQConsumer->>System: Log "Out of stock on item_id: {item_id}"
+    OrderService->>RabbitMQ: Publish message
+    RabbitMQ->>RabbitMQConsumer: Deliver message
+    RabbitMQConsumer->>OrderService: GET /orders/find/<order_id>
+    OrderService->>RabbitMQConsumer: Order details
+    RabbitMQConsumer->>PaymentService: POST /payment/pay/<user_id>/<total_cost>
+    PaymentService->>RabbitMQConsumer: Payment status
+    alt If payment successful
+        loop For each item
+            RabbitMQConsumer->>StockService: POST /stock/subtract/<item_id>/<quantity>
+            StockService->>RabbitMQConsumer: Stock status
         end
-    end
-
-    RabbitMQConsumer->>PaymentService: POST /payment/pay/{user_id}/{total_cost}
-    alt credit available
-        PaymentService-->>RabbitMQConsumer: payment_reply (status 200)
-
-        RabbitMQConsumer->>OrderService2: POST /checkoutProcess/<order_id>
-        OrderService2->>Database: get_order_from_db(order_id)
-        Database-->>OrderService2: OrderValue
-
-        OrderService2->>OrderService2: Update order_entry.paid = True
-        OrderService2->>Database: db.set(order_id, msgpack.encode(order_entry))
-        Database-->>OrderService2: success
-
-        OrderService2->>RabbitMQConsumer: Response (status 200)
-        RabbitMQConsumer->>System: Log "Checkout handled successfully"
-    else out of credit
-        PaymentService-->>RabbitMQConsumer: payment_reply (error)
-        RabbitMQConsumer->>StockService: rollback_stock(removed_items)
-        RabbitMQConsumer->>System: Log "User out of credit"
+        RabbitMQConsumer->>OrderService: POST /checkoutProcess/<order_id>
+        OrderService->>Database: Save order as paid
+        Database->>OrderService: Save confirmation
+        OrderService->>RabbitMQConsumer: Update success
+        RabbitMQConsumer->>Client: Checkout handled successfully
+    else If payment or stock fails
+        RabbitMQConsumer->>PaymentService: POST /payment/add_funds/<user_id>/<total_cost> (Rollback)
+        loop For each removed item
+            RabbitMQConsumer->>StockService: POST /stock/add/<item_id>/<quantity> (Rollback)
+            StockService->>RabbitMQConsumer: Rollback status
+        end
+        RabbitMQConsumer->>Client: Failed to handle checkout
     end
 ```
 
