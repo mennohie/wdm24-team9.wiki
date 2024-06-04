@@ -536,3 +536,20 @@ def consume_queue(self, queue: str, functions: dict):
 	self.send_status(properties.reply_to, status_message, channel)
 ### Left out lines that handle connection logic
 ```
+
+# Stock Service
+In our design parallel `rabbitMQConsumer`s could request the `Stock Service` simultaneously for the `create_item`, `add_stock` and `remove_stock` methods.
+To facilitate concurrency in such a case the `Stock Database` has added locks during the function execution. Illustrated by the `create_item` definition here:
+```py
+@app.post('/item/create/<price>')
+def create_item(price: int):
+    with redis_lock.Lock(db, "create_item"):
+        key = str(uuid.uuid4())
+        app.logger.debug(f"Item: {key} created")
+        value = msgpack.encode(StockValue(stock=0, price=int(price)))
+        try:
+            db.set(key, value)
+        except redis.exceptions.RedisError:
+            return abort(400, DB_ERROR_STR)
+        return jsonify({'item_id': key})
+```
