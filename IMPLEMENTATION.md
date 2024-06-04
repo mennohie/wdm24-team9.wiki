@@ -11,7 +11,8 @@ The global design is described in the figure below:
   - They were synchronous because they made HTTP queries to other services.
   - To prevent `Order Service` from blocking other HTTP queries, these two functions were made more asynchronous.
   - Achieved this using RabbitMQ.
-  - The `Stock Service` has some minor but significant changes
+  - Additionally the `Order Service` tracks the status of these two functions through a separate `status` messaging queue.
+  - The `Stock Service` has some minor but significant changes.
   - Using `StrictRedis` and `redis_lock` the methods `create_item`, `add_stock` and `remove_stock` now employ locks during their operation.
 
 # AddItem
@@ -425,4 +426,113 @@ def checkout_process(order_id: str):
     
     app.logger.debug("Checkout successful for order {order_id}")
     return Response("Checkout successful", status=200)
+```
+
+# Request Status
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant OrderService as Order Service
+	participant Database as DB
+    participant RabbitMQ
+    participant RabbitMQConsumer as RabbitMQ Consumer  
+
+    Client->>OrderService: POST /checkout/<order_id>
+	OrderService-->OrderService: Generate correlation_id
+    OrderService->>RabbitMQ: Publish message
+	OrderService->>Database: Create RequestStatus(correlation_id, 'Pending')
+	OrderService-->>Client: Response (status 200, correlation_id)
+    RabbitMQ->>RabbitMQConsumer: Deliver message
+    RabbitMQConsumer-->RabbitMQConsumer: Handle checkout
+	alt Payment or Stock Failed
+		RabbitMQConsumer->>RabbitMQ: Publish message {correlation_id, 'Failed'}
+	else Update Order Failed
+		RabbitMQConsumer->>RabbitMQ: Publish message {correlation_id, 'Retrying'}
+	else Succesfull Checkout
+		RabbitMQConsumer->>RabbitMQ: Publish message {correlation_id, 'Processed'}
+	end
+	RabbitMQ->>OrderService: Deliver message
+	OrderService->>Database: Set RequestStatus(correlation_id, status)
+	opt Client polling the request status
+		Client->>OrderService: POST /status/<correlation_id>
+		OrderService->>Database: get_status_from_db(correlation_id)
+		alt RequestStatus available
+			Database->>OrderService: RequestStatus
+			OrderService-->>Client: Response (status 200, RequestStatus)
+		else RequestStatus does not exist
+			Database-->>OrderService: None
+			OrderService-->>Client: Response (status 400)
+		end
+	end
+```
+Alongside being a publisher of messages the `Order Service` also consumes messages from a `status` queue. Upon an HTTP POST request to the `addItem` or `checkout` functions the response is determined by the ability to publish a message to the `RabbitMQ Service`. Thereafter the `handle_X` functions of the `rabbitMQConsumer` send an acknowledgement directly to the queue which does not get relayed back as a response to the original HTTP POST request. In order to still facilitate insights on request processing to the client a separate `status` queue is employed.
+
+## Order Service
+The request status is stored in the redis `order-db` using the following `Struct`:
+```py
+class RequestStatus(Struct):
+    status: str
+```
+
+Upon a request the status is stored as follows:
+```py
+correlation_id = str(uuid.uuid4())
+value = msgpack.encode(RequestStatus(status='Pending'))
+db.set(correlation_id, value)
+```
+
+Receiving and handling status messages is done through a consumer that handles them as such:
+```py
+    def callback(self, ch, method, properties, body):
+        status_data = json.loads(body)
+        key = status_data['correlation_id']
+        status = status_data['status']
+
+        value = msgpack.encode(RequestStatus(status=status))
+        try:
+            db.set(key, value)
+            ch.basic_ack(delivery_tag=method.delivery_tag)
+            app.logger.debug(f'Request {key} is updated to {status}')
+        except redis.exceptions.RedisError:
+            print(DB_ERROR_STR)
+            ch.basic_nack(delivery_tag=method.delivery_tag)
+```
+
+## RabbitMQConsumer Service
+To differentiate states of the request handling the consumer uses the `RequestStatusEnum`:
+```py
+class RequestStatusEnum(Enum):
+    SUCCESS = 1
+    RETRY = 2
+    FAIL = 3
+```
+
+Consuming the messages and handling the different states is done in the `consume_queue` function (leaving our lines for visibility):
+```py
+def consume_queue(self, queue: str, functions: dict):
+### Left out lines on logic to receive a message 
+	res = json.loads(body.decode())
+	response = self.process(res, functions)
+
+	# Prepare the status message
+	status_message = {
+		'status': 'Processed',
+		'correlation_id': properties.correlation_id
+	}
+
+	# We signal that the message is received and processed, rabbitMQ will now remove it from the
+	# queue or retry
+	if response == RequestStatusEnum.SUCCESS:
+		channel.basic_ack(delivery_tag=method.delivery_tag)
+	elif response == RequestStatusEnum.FAIL:
+		status_message['status'] = 'Failed'
+		channel.basic_ack(delivery_tag=method.delivery_tag)
+	else:
+		# Try again later
+		status_message['status'] = 'Retrying'
+		channel.basic_nack(delivery_tag=method.delivery_tag)
+	# Send the status message to the status queue
+	self.send_status(properties.reply_to, status_message, channel)
+### Left out lines that handle connection logic
 ```
