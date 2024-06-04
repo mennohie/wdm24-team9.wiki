@@ -5,12 +5,14 @@ The global design is described in the figure below:
 # Prelude
 
 - Changes made to the provided template services:
-  - Only `Order Service` was modified.
+  - The `Order Service` was modified significantly.
   - Modified two functions: `addItem` and `checkout` in `Order Service`.
   - These two functions were the only synchronous functions in `Order Service` and across all services.
   - They were synchronous because they made HTTP queries to other services.
   - To prevent `Order Service` from blocking other HTTP queries, these two functions were made more asynchronous.
   - Achieved this using RabbitMQ.
+  - The `Stock Service` has some minor but significant changes
+  - Using `StrictRedis` and `redis_lock` the methods `create_item`, `add_stock` and `remove_stock` now employ locks during their operation.
 
 # AddItem
 
@@ -120,31 +122,42 @@ sequenceDiagram
 ```py
 @app.post('/addItem/<order_id>/<item_id>/<quantity>')
 def add_item_request(order_id: str, item_id: str, quantity: int):
+    correlation_id = str(uuid.uuid4())
     try:
         message = json.dumps({
             "function": "handle_add_item",
             "args": [order_id, item_id, quantity]
         })
-        channel.basic_publish(exchange='', routing_key='main', body=message)
-        return jsonify({"success": "Item addition request sent"}), 200
+        queue = publisher.get_queue_for_order(publisher.get_user_id(order_id))
+        if not publisher.connection.is_open:
+            publisher.connect()
+        publisher.publish(message, queue, correlation_id, "status")
+        value = msgpack.encode(RequestStatus(status='Pending'))
+        db.set(correlation_id, value)
+        return jsonify({"success": "Item addition request sent", "correlation_id": correlation_id}), 200
     except Exception as e:
-        return jsonify({"error": "Failed to add item", "details": str(e)}), 500
-```
+        print(e)
+        return jsonify({"error": "Failed to add item", "details": str(e)}), 500```
 
 ```py
 def handle_add_item(order_id, item_id, quantity):
-    response = requests.get(f"{GATEWAY_URL}/stock/find/{item_id.strip()}")
+    response, item_details = get_request(f"{GATEWAY_URL}/stock/find/{item_id.strip()}")
     if response.status_code == 200:
         item_details = response.json()
         price = int(item_details['price'])
-        
-        add_response = requests.post(f"{GATEWAY_URL}/orders/addItemProcess/{order_id.strip()}/{item_id.strip()}/{quantity.strip()}/{price}")
+
+        add_response = post_request(
+            f"{GATEWAY_URL}/orders/addItemProcess/{order_id.strip()}/{item_id.strip()}/{quantity.strip()}/{price}")
         if add_response.status_code == 200:
-            print("Item added successfully to order")
+            print(f"Item {item_id} added {quantity} times successfully to order {order_id}")
+            return RequestStatusEnum.SUCCESS
         else:
-            print(f"Failed to add item to order, status code: {add_response.status_code}, response: {add_response.text}")
+            print(
+                f"Failed to add item to order, status code: {add_response.status_code}, response: {add_response.text}")
+            return RequestStatusEnum.RETRY
     else:
-        print("Failed to retrieve item details")
+        print("Failed to retrieve item details. Item might not exist")
+        return RequestStatusEnum.FAIL
 ```
 
 ```py
@@ -338,7 +351,7 @@ def handle_checkout(order_id: str):
         payment_reply = post_request(f"{GATEWAY_URL}/payment/pay/{user_id}/{total_cost}")
         if payment_reply.status_code != 200:
             print(f"User out of credit: {user_id}")
-            return True
+            return RequestStatusEnum.FAIL
         else:
             paid = True
 
@@ -350,7 +363,7 @@ def handle_checkout(order_id: str):
                     rollback_payment(user_id, total_cost)
                 rollback_stock(removed_items, order_id)
                 print(f"Out of stock on item_id: {item_id}")
-                return True
+                return RequestStatusEnum.FAIL
 
             removed_items.append((item_id, quantity))
 
@@ -361,17 +374,17 @@ def handle_checkout(order_id: str):
                 rollback_payment(user_id, total_cost)
             rollback_stock(removed_items, order_id)
             print(f"Failed to update order status: {order_id}")
-            return False
+            return RequestStatusEnum.RETRY
 
         print(f"Checkout handled successfully: {order_id}, calculated queue: {get_queue_for_order(user_id)}")
-        return True
+        return RequestStatusEnum.SUCCESS
 
     except Exception as e:
         if paid:
             rollback_payment(user_id, total_cost)
         rollback_stock(removed_items, order_id)
         print(f"Failed to handle checkout: {str(e)}")
-        return False
+        return RequestStatusEnum.FAIL
 
 
 def rollback_payment(user_id: str, amount: int):
